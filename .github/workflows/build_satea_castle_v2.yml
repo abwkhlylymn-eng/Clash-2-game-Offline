@@ -142,21 +142,36 @@ jobs:
         run: |
           set -e
           GODOT_VER="4.2.2-stable"
-          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VER}/Godot_v${GODOT_VER}_linux.x86_64.zip" -O /tmp/godot.zip
+          echo "Downloading Godot ${GODOT_VER}..."
+          curl -fL "https://github.com/godotengine/godot/releases/download/${GODOT_VER}/Godot_v${GODOT_VER}_linux.x86_64.zip" -o /tmp/godot.zip
+          mkdir -p /tmp/godot_bin
           unzip -qo /tmp/godot.zip -d /tmp/godot_bin
-          sudo mv /tmp/godot_bin/Godot_v${GODOT_VER}_linux.x86_64 /usr/local/bin/godot
+          BIN_PATH=$(find /tmp/godot_bin -type f -executable -name "Godot_v*" | head -n 1)
+          test -n "$BIN_PATH"
+          sudo cp "$BIN_PATH" /usr/local/bin/godot
           sudo chmod +x /usr/local/bin/godot
+          godot --version
 
-          mkdir -p ~/.local/share/godot/export_templates/${GODOT_VER}
-          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VER}/Godot_v${GODOT_VER}_linux_export_templates.tpz" -O /tmp/templates.tpz
+          echo "Downloading Godot Export Templates..."
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VER}"
+          curl -fL "https://github.com/godotengine/godot/releases/download/${GODOT_VER}/Godot_v${GODOT_VER}_linux_export_templates.tpz" -o /tmp/templates.tpz
+          mkdir -p /tmp/templates_tmp
           unzip -qo /tmp/templates.tpz -d /tmp/templates_tmp
-          mv /tmp/templates_tmp/templates/* ~/.local/share/godot/export_templates/${GODOT_VER}/
+          if [ -d /tmp/templates_tmp/templates ]; then
+            cp -r /tmp/templates_tmp/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_VER}/"
+          else
+            cp -r /tmp/templates_tmp/* "$HOME/.local/share/godot/export_templates/${GODOT_VER}/"
+          fi
 
+          echo "Installing Java 17 & Android SDK..."
           sudo apt-get update -qq && sudo apt-get install -y -qq openjdk-17-jdk unzip
+          rm -rf "$ANDROID_HOME/cmdline-tools"
           mkdir -p "$ANDROID_HOME/cmdline-tools"
-          wget -q "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -O /tmp/cmdtools.zip
+          curl -fL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdtools.zip
           unzip -qo /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
-          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          if [ -d "$ANDROID_HOME/cmdline-tools/cmdline-tools" ]; then
+            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
           keytool -genkeypair -v -keystore /tmp/debug.keystore -alias androiddebugkey \
@@ -164,8 +179,8 @@ jobs:
             -storepass android -keypass android \
             -dname "CN=SateaCastle, OU=Dev, O=Satea, L=Local, S=NA, C=US"
 
-          mkdir -p ~/.config/godot
-          cat <<EOF > ~/.config/godot/editor_settings-4.2.tres
+          mkdir -p "$HOME/.config/godot"
+          cat <<EOF > "$HOME/.config/godot/editor_settings-4.2.tres"
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
@@ -183,7 +198,7 @@ jobs:
           godot --headless --path game_workspace --check-only --quit || true
 
           if godot --headless --path game_workspace --export-debug "Android" build/satea_castle_debug.apk; then
-            ls -lh build/satea_castle_debug.apk
+            ls -lh game_workspace/build/satea_castle_debug.apk || ls -lh build/satea_castle_debug.apk || true
             echo "APK export succeeded."
           else
             echo "APK export failed on first pass; checking export_presets.cfg and retrying..."
@@ -205,5 +220,6 @@ jobs:
         with:
           name: satea-castle-v2-build
           path: |
+            game_workspace/build/satea_castle_debug.apk
             build/satea_castle_debug.apk
             game_workspace/assets/asset_manifest.json
