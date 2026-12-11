@@ -196,37 +196,49 @@ jobs:
           set -e
           mkdir -p game_workspace/build
 
-          python3 - <<'PYEOF'
-          p = "game_workspace/export_presets.cfg"
-          with open(p, encoding="utf-8") as f:
-              s = f.read()
+          cat <<EOF > game_workspace/export_presets.cfg
+          [preset.0]
 
-          if 'export_path=' not in s:
-              s = s.rstrip() + '\nexport_path="build/satea_castle_debug.apk"\n'
+          name="Android"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/satea_castle_debug.apk"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
 
-          extras = []
-          if 'keystore/debug=' not in s:
-              extras.append('keystore/debug="/tmp/debug.keystore"')
-          if 'keystore/debug_user=' not in s:
-              extras.append('keystore/debug_user="androiddebugkey"')
-          if 'keystore/debug_password=' not in s:
-              extras.append('keystore/debug_password="android"')
-          if extras:
-              s = s.rstrip() + "\n" + "\n".join(extras) + "\n"
+          [preset.0.options]
 
-          with open(p, "w", encoding="utf-8") as f:
-              f.write(s)
-          PYEOF
+          custom_package/debug=""
+          custom_package/release=""
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=true
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          keystore/debug="/tmp/debug.keystore"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+          keystore/release=""
+          keystore/release_user=""
+          keystore/release_password=""
+          package/unique_name="com.satea.castle"
+          package/name="Satea Castle"
+          package/signed=true
+          version/code=1
+          version/name="0.1.0-v2"
+          EOF
 
           godot --headless --path game_workspace --import --quit 2>&1 || true
           godot --headless --path game_workspace --check-only --quit 2>&1 || true
 
-          if ! godot --headless --path game_workspace --export-debug "Android" build/satea_castle_debug.apk 2>&1; then
-            echo "=== Verbose diagnostics ==="
-            ls -la "$ANDROID_HOME" "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" /tmp/debug.keystore "$HOME/.local/share/godot/export_templates/4.2.2.stable" || true
-            godot --headless --verbose --path game_workspace --export-debug "Android" build/satea_castle_debug.apk 2>&1 || exit 1
-          fi
-
+          godot --headless --path game_workspace --export-debug "Android" build/satea_castle_debug.apk 2>&1
           ls -lh game_workspace/build/satea_castle_debug.apk || ls -lh build/satea_castle_debug.apk || true
           echo "APK export succeeded."
 
