@@ -45,20 +45,18 @@ jobs:
             ASSET_URL="${{ vars.ASSET_PACK_URL }}"
           fi
 
-          EXTERNAL_OK=0
           if [ -n "$ASSET_URL" ]; then
             echo "Attempting download from: $ASSET_URL"
             if curl -fL --connect-timeout 15 --max-time 60 "$ASSET_URL" -o /tmp/ext_assets.zip && unzip -tq /tmp/ext_assets.zip >/dev/null 2>&1; then
               unzip -qo /tmp/ext_assets.zip -d game_workspace/assets/external
-              EXTERNAL_OK=1
               echo "External asset archive downloaded and verified."
             else
               echo "Warning: External asset URL unavailable or invalid archive; keeping local sprites."
             fi
           fi
 
-          python3 -c '
-          import os, json, shutil
+          python3 - <<'PYEOF'
+          import os, json
           from PIL import Image
 
           ws = "game_workspace"
@@ -66,7 +64,6 @@ jobs:
           with open(bal_path, encoding="utf-8") as f:
               bal = json.load(f)
 
-          # Ensure required sprites exist and are valid non-empty RGBA PNGs
           required_sprites = [
               "castle_hall.png", "cannon_tower.png",
               "gold_mine.png", "elixir_pump.png",
@@ -80,7 +77,6 @@ jobs:
               assert w >= 16 and h >= 16, f"Invalid sprite size for {sp}: {w}x{h}"
               im.save(p)
 
-          # Discover external PNGs if downloaded
           ext_pngs = []
           for root, _, files in os.walk(os.path.join(ws, "assets/external")):
               for fn in sorted(files):
@@ -94,7 +90,6 @@ jobs:
                           pass
 
           print("Verified local sprites:", len(required_sprites), "| Valid external PNGs:", len(ext_pngs))
-          # Write manifest of integrated assets
           manifest = {
               "game_title": bal.get("game_title", "قلعة ساطع"),
               "local_sprites": required_sprites,
@@ -103,29 +98,27 @@ jobs:
           }
           with open(os.path.join(ws, "assets/asset_manifest.json"), "w", encoding="utf-8") as mf:
               json.dump(manifest, mf, ensure_ascii=False, indent=2)
-          '
+          PYEOF
           test -f game_workspace/assets/asset_manifest.json
           echo "Asset integration check passed."
 
       - name: Static syntax & sanity audit on scripts and project settings
         run: |
           set -e
-          python3 -c '
-          import os, json, re
+          python3 - <<'PYEOF'
+          import os
 
           ws = "game_workspace"
-          # Verify export_presets.cfg has Android preset
           exp_path = os.path.join(ws, "export_presets.cfg")
           if not os.path.exists(exp_path):
               with open(exp_path, "w", encoding="utf-8") as ef:
-                  ef.write("[preset.0]\nname=\"Android\"\nplatform=\"Android\"\nrunnable=true\nexport_path=\"build/satea_castle_debug.apk\"\n")
+                  ef.write('[preset.0]\nname="Android"\nplatform="Android"\nrunnable=true\nexport_path="build/satea_castle_debug.apk"\n')
               print("Auto-created missing export_presets.cfg")
 
           with open(exp_path, encoding="utf-8") as ef:
               cfg_txt = ef.read()
-          assert "platform=\"Android\"" in cfg_txt, "Android export preset missing"
+          assert 'platform="Android"' in cfg_txt, "Android export preset missing"
 
-          # Check GDScript files for basic structural issues
           gd_files = []
           for root, _, files in os.walk(os.path.join(ws, "scripts")):
               for fn in files:
@@ -136,13 +129,12 @@ jobs:
               with open(gf, encoding="utf-8") as f:
                   txt = f.read()
               assert len(txt.strip()) > 0, f"Empty script: {gf}"
-              # Strip BOM if present
               if txt.startswith("\ufeff"):
                   txt = txt.lstrip("\ufeff")
                   with open(gf, "w", encoding="utf-8") as f:
                       f.write(txt)
           print("Audited GDScript files:", len(gd_files))
-          '
+          PYEOF
 
       - name: Install Godot 4.2.2, Export Templates & Android SDK
         run: |
@@ -165,42 +157,43 @@ jobs:
           mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
-          keytool -genkeypair -v -keystore /tmp/debug.keystore -alias androiddebugkey             -keyalg RSA -keysize 2048 -validity 10000             -storepass android -keypass android             -dname "CN=SateaCastle, OU=Dev, O=Satea, L=Local, S=NA, C=US"
+          keytool -genkeypair -v -keystore /tmp/debug.keystore -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=SateaCastle, OU=Dev, O=Satea, L=Local, S=NA, C=US"
 
           mkdir -p ~/.config/godot
-          cat > ~/.config/godot/editor_settings-4.2.tres <<EOF
-[gd_resource type="EditorSettings" format=3]
+          cat <<EOF > ~/.config/godot/editor_settings-4.2.tres
+          [gd_resource type="EditorSettings" format=3]
 
-[resource]
-export/android/android_sdk_path = "$ANDROID_HOME"
-export/android/debug_keystore = "/tmp/debug.keystore"
-export/android/debug_keystore_user = "androiddebugkey"
-export/android/debug_keystore_password = "android"
-EOF
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/debug_keystore = "/tmp/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_password = "android"
+          EOF
 
       - name: Project import, script check & APK build with fallback diagnostics
         run: |
           set -e
           mkdir -p game_workspace/build
-          # Import project & check resources
           godot --headless --path game_workspace --import --quit || true
           godot --headless --path game_workspace --check-only --quit || true
 
-          # Attempt Android APK export
           if godot --headless --path game_workspace --export-debug "Android" build/satea_castle_debug.apk; then
             ls -lh build/satea_castle_debug.apk
             echo "APK export succeeded."
           else
             echo "APK export failed on first pass; checking export_presets.cfg and retrying..."
-            python3 -c '
+            python3 - <<'PYEOF'
             p = "game_workspace/export_presets.cfg"
             with open(p, encoding="utf-8") as f:
                 s = f.read()
             if "custom_template/debug=" not in s:
-                s += "\ncustom_template/debug=\"\"\ncustom_template/release=\"\"\n"
+                s += '\ncustom_template/debug=""\ncustom_template/release=""\n'
             with open(p, "w", encoding="utf-8") as f:
                 f.write(s)
-            '
+            PYEOF
             godot --headless --path game_workspace --export-debug "Android" build/satea_castle_debug.apk
           fi
 
