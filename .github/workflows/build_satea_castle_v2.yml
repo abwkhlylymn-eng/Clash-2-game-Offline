@@ -114,16 +114,6 @@ jobs:
           import os, re
 
           ws = "game_workspace"
-          exp_path = os.path.join(ws, "export_presets.cfg")
-          if not os.path.exists(exp_path):
-              with open(exp_path, "w", encoding="utf-8") as ef:
-                  ef.write('[preset.0]\nname="Android"\nplatform="Android"\nrunnable=true\nexport_path="build/satea_castle_debug.apk"\n')
-              print("Auto-created missing export_presets.cfg")
-
-          with open(exp_path, encoding="utf-8") as ef:
-              cfg_txt = ef.read()
-          assert 'platform="Android"' in cfg_txt, "Android export preset missing"
-
           autoload_scripts = {
               os.path.join(ws, "scripts/core/game_state.gd"),
               os.path.join(ws, "scripts/difficulty/difficulty_system.gd"),
@@ -205,18 +195,26 @@ jobs:
         run: |
           set -e
           mkdir -p game_workspace/build
-          python3 - <<'PYEOF'
-          p = "game_workspace/export_presets.cfg"
-          with open(p, encoding="utf-8") as f:
-              s = f.read()
 
-          if 'export_path=' not in s:
-              s = s.rstrip() + '\nexport_path="build/satea_castle_debug.apk"\n'
+          cat <<EOF > game_workspace/export_presets.cfg
+          [preset.0]
 
-          if '[preset.0.options]' not in s:
-              s = s.rstrip() + """
+          name="Android"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/satea_castle_debug.apk"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
 
           [preset.0.options]
+
           custom_package/debug=""
           custom_package/release=""
           architectures/armeabi-v7a=false
@@ -226,30 +224,15 @@ jobs:
           keystore/debug="/tmp/debug.keystore"
           keystore/debug_user="androiddebugkey"
           keystore/debug_password="android"
+          keystore/release=""
+          keystore/release_user=""
+          keystore/release_password=""
           package/unique_name="com.satea.castle"
           package/name="Satea Castle"
           package/signed=true
           version/code=1
           version/name="1.0.0"
-          """
-          else:
-              extras = []
-              if 'package/unique_name=' not in s:
-                  extras.append('package/unique_name="com.satea.castle"')
-              if 'architectures/arm64-v8a=' not in s:
-                  extras.append('architectures/arm64-v8a=true')
-              if 'keystore/debug=' not in s:
-                  extras.append('keystore/debug="/tmp/debug.keystore"')
-              if 'keystore/debug_user=' not in s:
-                  extras.append('keystore/debug_user="androiddebugkey"')
-              if 'keystore/debug_password=' not in s:
-                  extras.append('keystore/debug_password="android"')
-              if extras:
-                  s = s.rstrip() + "\n" + "\n".join(extras) + "\n"
-
-          with open(p, "w", encoding="utf-8") as f:
-              f.write(s)
-          PYEOF
+          EOF
 
           godot --headless --path game_workspace --import --quit || true
           godot --headless --path game_workspace --check-only --quit || true
