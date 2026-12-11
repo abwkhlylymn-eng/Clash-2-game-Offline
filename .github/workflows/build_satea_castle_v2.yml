@@ -55,6 +55,8 @@ jobs:
             fi
           fi
 
+          python3 -c "import PIL" 2>/dev/null || pip install --quiet --break-system-packages pillow
+
           python3 - <<'PYEOF'
           import os, json
           from PIL import Image
