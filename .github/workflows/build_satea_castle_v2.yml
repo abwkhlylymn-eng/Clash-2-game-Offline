@@ -152,7 +152,7 @@ jobs:
           print(f"Valid optional external PNG files: {len(external_pngs)}")
           PY
 
-      - name: Prepare Godot scripts and preserve valid export preset
+      - name: Prepare Godot scripts and regenerate Android export preset
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -175,25 +175,50 @@ jobs:
               text = re.sub(r"(?m)^class_name\s+\w+\s*\n", "", text)
               path.write_text(text, encoding="utf-8")
 
-          # Do not regenerate export_presets.cfg: the uploaded project already
-          # contains Godot 4.2-compatible option names (custom_template/*).
-          preset = root / "export_presets.cfg"
-          content = preset.read_text(encoding="utf-8")
-          if 'name="Android"' not in content or 'platform="Android"' not in content:
-              raise SystemExit("ERROR: No Android export preset found in the uploaded project.")
-          if "custom_template/debug" not in content or "custom_template/release" not in content:
-              raise SystemExit("ERROR: Android preset is missing custom_template options.")
-          if "custom_package/debug" in content or "custom_package/release" in content:
-              raise SystemExit("ERROR: Invalid custom_package option names found in Android preset.")
+          # Rebuild the Android preset using Godot 4.2 option names.
+          # The uploaded preset used package/version_code and package/version_name,
+          # which are not the 4.2 Android export option keys.
+          preset_text = '''[preset.0]
 
-          # Godot 4.2 uses version/code and version/name (not package/version_*).
-          content = re.sub(r'(?m)^package/version_code=', 'version/code=', content)
-          content = re.sub(r'(?m)^package/version_name=', 'version/name=', content)
-          content = re.sub(r'(?m)^export_path=.*$', 'export_path="build/satea_castle_debug.apk"', content)
-          preset.write_text(content, encoding="utf-8")
+          name="Android"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/satea_castle_debug.apk"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=true
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          keystore/debug="/tmp/debug.keystore"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+          keystore/release=""
+          keystore/release_user=""
+          keystore/release_password=""
+          version/code=1
+          version/name="0.1.0-v4"
+          package/unique_name="com.satea.castle"
+          package/name="Satea Castle"
+          package/signed=true
+          '''
+          (root / "export_presets.cfg").write_text(preset_text, encoding="utf-8")
 
           print("Autoload scripts checked.")
-          print("Original Android preset preserved and export path normalized.")
+          print("Android export preset regenerated with Godot 4.2 option names.")
           PY
 
           mkdir -p game_workspace/build
@@ -250,14 +275,19 @@ jobs:
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
           "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            "cmdline-tools;latest" \
             "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0"
+            "platforms;android-33" \
+            "build-tools;33.0.2" \
+            "cmake;3.10.2.4988404" \
+            "ndk;23.2.8568313"
 
-          mkdir -p "$ANDROID_HOME"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/23.2.8568313"
           test -d "$ANDROID_HOME/platform-tools"
-          test -d "$ANDROID_HOME/platforms/android-34"
-          test -d "$ANDROID_HOME/build-tools/34.0.0"
+          test -d "$ANDROID_HOME/platforms/android-33"
+          test -d "$ANDROID_HOME/build-tools/33.0.2"
+          test -d "$ANDROID_HOME/cmake/3.10.2.4988404"
+          test -d "$ANDROID_NDK_HOME"
 
           keytool -genkeypair -noprompt -v \
             -keystore /tmp/debug.keystore \
@@ -309,7 +339,7 @@ jobs:
           set -Eeuo pipefail
           mkdir -p game_workspace/build diagnostics
 
-          godot --headless --path game_workspace \
+          godot --verbose --headless --path game_workspace \
             --export-debug "Android" game_workspace/build/satea_castle_debug.apk \
             2>&1 | tee diagnostics/godot-export.log
 
