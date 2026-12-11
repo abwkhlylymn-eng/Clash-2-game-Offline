@@ -209,17 +209,46 @@ jobs:
           p = "game_workspace/export_presets.cfg"
           with open(p, encoding="utf-8") as f:
               s = f.read()
-          additions = []
-          if 'keystore/debug=' not in s:
-              additions.append('keystore/debug="/tmp/debug.keystore"')
-          if 'keystore/debug_user=' not in s:
-              additions.append('keystore/debug_user="androiddebugkey"')
-          if 'keystore/debug_password=' not in s:
-              additions.append('keystore/debug_password="android"')
-          if additions:
-              s = s.rstrip() + "\n" + "\n".join(additions) + "\n"
-              with open(p, "w", encoding="utf-8") as f:
-                  f.write(s)
+
+          if 'export_path=' not in s:
+              s = s.rstrip() + '\nexport_path="build/satea_castle_debug.apk"\n'
+
+          if '[preset.0.options]' not in s:
+              s = s.rstrip() + """
+
+          [preset.0.options]
+          custom_package/debug=""
+          custom_package/release=""
+          architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          keystore/debug="/tmp/debug.keystore"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+          package/unique_name="com.satea.castle"
+          package/name="Satea Castle"
+          package/signed=true
+          version/code=1
+          version/name="1.0.0"
+          """
+          else:
+              extras = []
+              if 'package/unique_name=' not in s:
+                  extras.append('package/unique_name="com.satea.castle"')
+              if 'architectures/arm64-v8a=' not in s:
+                  extras.append('architectures/arm64-v8a=true')
+              if 'keystore/debug=' not in s:
+                  extras.append('keystore/debug="/tmp/debug.keystore"')
+              if 'keystore/debug_user=' not in s:
+                  extras.append('keystore/debug_user="androiddebugkey"')
+              if 'keystore/debug_password=' not in s:
+                  extras.append('keystore/debug_password="android"')
+              if extras:
+                  s = s.rstrip() + "\n" + "\n".join(extras) + "\n"
+
+          with open(p, "w", encoding="utf-8") as f:
+              f.write(s)
           PYEOF
 
           godot --headless --path game_workspace --import --quit || true
