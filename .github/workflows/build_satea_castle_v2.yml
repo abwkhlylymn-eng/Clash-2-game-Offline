@@ -108,7 +108,7 @@ jobs:
         run: |
           set -e
           python3 - <<'PYEOF'
-          import os
+          import os, re
 
           ws = "game_workspace"
           exp_path = os.path.join(ws, "export_presets.cfg")
@@ -121,21 +121,31 @@ jobs:
               cfg_txt = ef.read()
           assert 'platform="Android"' in cfg_txt, "Android export preset missing"
 
+          autoload_scripts = {
+              os.path.join(ws, "scripts/core/game_state.gd"),
+              os.path.join(ws, "scripts/difficulty/difficulty_system.gd"),
+              os.path.join(ws, "scripts/map_generator/map_generator.gd"),
+              os.path.join(ws, "scripts/combat/combat_engine.gd"),
+          }
+
           gd_files = []
           for root, _, files in os.walk(os.path.join(ws, "scripts")):
               for fn in files:
                   if fn.endswith(".gd"):
                       gd_files.append(os.path.join(root, fn))
           assert len(gd_files) > 0, "No GDScript files found"
+
           for gf in gd_files:
               with open(gf, encoding="utf-8") as f:
                   txt = f.read()
               assert len(txt.strip()) > 0, f"Empty script: {gf}"
               if txt.startswith("\ufeff"):
                   txt = txt.lstrip("\ufeff")
-                  with open(gf, "w", encoding="utf-8") as f:
-                      f.write(txt)
-          print("Audited GDScript files:", len(gd_files))
+              if gf in autoload_scripts:
+                  txt = re.sub(r'(?m)^class_name\s+\w+\s*\r?\n', '', txt)
+              with open(gf, "w", encoding="utf-8") as f:
+                  f.write(txt)
+          print("Audited and sanitized GDScript files:", len(gd_files))
           PYEOF
 
       - name: Install Godot 4.2.2, Export Templates & Android SDK
@@ -210,7 +220,7 @@ jobs:
                 s += '\ncustom_template/debug=""\ncustom_template/release=""\n'
             with open(p, "w", encoding="utf-8") as f:
                 f.write(s)
-            PYEOF
+          PYEOF
             godot --headless --path game_workspace --export-debug "Android" build/satea_castle_debug.apk
           fi
 
