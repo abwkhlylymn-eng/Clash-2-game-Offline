@@ -154,7 +154,7 @@ jobs:
 
           echo "Downloading Godot Export Templates..."
           mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VER}"
-          curl -fL "https://github.com/godotengine/godot/releases/download/${GODOT_VER}/Godot_v${GODOT_VER}_linux_export_templates.tpz" -o /tmp/templates.tpz
+          curl -fL "https://github.com/godotengine/godot/releases/download/${GODOT_VER}/Godot_v${GODOT_VER}_export_templates.tpz" -o /tmp/templates.tpz
           mkdir -p /tmp/templates_tmp
           unzip -qo /tmp/templates.tpz -d /tmp/templates_tmp
           if [ -d /tmp/templates_tmp/templates ]; then
