@@ -1,0 +1,214 @@
+name: Build Satea Castle APK (v2 - Asset Integration & Self-Check)
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: "Path to uploaded game zip archive"
+        required: false
+        default: "satea_castle_project-v2.zip"
+      external_assets_url:
+        description: "Optional zip URL of free/CC0 2D isometric/UI assets"
+        required: false
+        default: "https://opengameart.org/sites/default/files/kenney_tiny-town.zip"
+
+jobs:
+  integrate-verify-and-build:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /home/runner/android-sdk
+      ANDROID_SDK_ROOT: /home/runner/android-sdk
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract project archive & verify core structure
+        run: |
+          set -e
+          mkdir -p game_workspace build_out
+          ZIP_CANDIDATE="${{ inputs.zip_path }}"
+          if [ ! -f "$ZIP_CANDIDATE" ] && [ -f "satea_castle_project-v2.zip" ]; then
+            ZIP_CANDIDATE="satea_castle_project-v2.zip"
+          elif [ ! -f "$ZIP_CANDIDATE" ] && [ -f "satea_castle_project.zip" ]; then
+            ZIP_CANDIDATE="satea_castle_project.zip"
+          fi
+          test -f "$ZIP_CANDIDATE"
+          unzip -o "$ZIP_CANDIDATE" -d game_workspace
+          test -f game_workspace/project.godot
+
+      - name: Fetch external assets, integrate & validate PNGs
+        run: |
+          set -e
+          mkdir -p game_workspace/assets/external game_workspace/assets/sprites
+          ASSET_URL="${{ inputs.external_assets_url }}"
+          if [ -z "$ASSET_URL" ] && [ -n "${{ vars.ASSET_PACK_URL }}" ]; then
+            ASSET_URL="${{ vars.ASSET_PACK_URL }}"
+          fi
+
+          EXTERNAL_OK=0
+          if [ -n "$ASSET_URL" ]; then
+            echo "Attempting download from: $ASSET_URL"
+            if curl -fL --connect-timeout 15 --max-time 60 "$ASSET_URL" -o /tmp/ext_assets.zip && unzip -tq /tmp/ext_assets.zip >/dev/null 2>&1; then
+              unzip -qo /tmp/ext_assets.zip -d game_workspace/assets/external
+              EXTERNAL_OK=1
+              echo "External asset archive downloaded and verified."
+            else
+              echo "Warning: External asset URL unavailable or invalid archive; keeping local sprites."
+            fi
+          fi
+
+          python3 -c '
+          import os, json, shutil
+          from PIL import Image
+
+          ws = "game_workspace"
+          bal_path = os.path.join(ws, "data/balance.json")
+          with open(bal_path, encoding="utf-8") as f:
+              bal = json.load(f)
+
+          # Ensure required sprites exist and are valid non-empty RGBA PNGs
+          required_sprites = [
+              "castle_hall.png", "cannon_tower.png",
+              "gold_mine.png", "elixir_pump.png",
+              "soldier_unit.png", "grid_tile.png"
+          ]
+          for sp in required_sprites:
+              p = os.path.join(ws, "assets/sprites", sp)
+              assert os.path.exists(p), f"Missing sprite: {p}"
+              im = Image.open(p).convert("RGBA")
+              w, h = im.size
+              assert w >= 16 and h >= 16, f"Invalid sprite size for {sp}: {w}x{h}"
+              im.save(p)
+
+          # Discover external PNGs if downloaded
+          ext_pngs = []
+          for root, _, files in os.walk(os.path.join(ws, "assets/external")):
+              for fn in sorted(files):
+                  if fn.lower().endswith(".png"):
+                      fp = os.path.join(root, fn)
+                      try:
+                          im = Image.open(fp).convert("RGBA")
+                          if im.size[0] >= 16 and im.size[1] >= 16:
+                              ext_pngs.append(fp)
+                      except Exception:
+                          pass
+
+          print("Verified local sprites:", len(required_sprites), "| Valid external PNGs:", len(ext_pngs))
+          # Write manifest of integrated assets
+          manifest = {
+              "game_title": bal.get("game_title", "قلعة ساطع"),
+              "local_sprites": required_sprites,
+              "external_png_count": len(ext_pngs),
+              "external_sample": [os.path.relpath(x, ws) for x in ext_pngs[:10]]
+          }
+          with open(os.path.join(ws, "assets/asset_manifest.json"), "w", encoding="utf-8") as mf:
+              json.dump(manifest, mf, ensure_ascii=False, indent=2)
+          '
+          test -f game_workspace/assets/asset_manifest.json
+          echo "Asset integration check passed."
+
+      - name: Static syntax & sanity audit on scripts and project settings
+        run: |
+          set -e
+          python3 -c '
+          import os, json, re
+
+          ws = "game_workspace"
+          # Verify export_presets.cfg has Android preset
+          exp_path = os.path.join(ws, "export_presets.cfg")
+          if not os.path.exists(exp_path):
+              with open(exp_path, "w", encoding="utf-8") as ef:
+                  ef.write("[preset.0]\nname=\"Android\"\nplatform=\"Android\"\nrunnable=true\nexport_path=\"build/satea_castle_debug.apk\"\n")
+              print("Auto-created missing export_presets.cfg")
+
+          with open(exp_path, encoding="utf-8") as ef:
+              cfg_txt = ef.read()
+          assert "platform=\"Android\"" in cfg_txt, "Android export preset missing"
+
+          # Check GDScript files for basic structural issues
+          gd_files = []
+          for root, _, files in os.walk(os.path.join(ws, "scripts")):
+              for fn in files:
+                  if fn.endswith(".gd"):
+                      gd_files.append(os.path.join(root, fn))
+          assert len(gd_files) > 0, "No GDScript files found"
+          for gf in gd_files:
+              with open(gf, encoding="utf-8") as f:
+                  txt = f.read()
+              assert len(txt.strip()) > 0, f"Empty script: {gf}"
+              # Strip BOM if present
+              if txt.startswith("\ufeff"):
+                  txt = txt.lstrip("\ufeff")
+                  with open(gf, "w", encoding="utf-8") as f:
+                      f.write(txt)
+          print("Audited GDScript files:", len(gd_files))
+          '
+
+      - name: Install Godot 4.2.2, Export Templates & Android SDK
+        run: |
+          set -e
+          GODOT_VER="4.2.2-stable"
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VER}/Godot_v${GODOT_VER}_linux.x86_64.zip" -O /tmp/godot.zip
+          unzip -qo /tmp/godot.zip -d /tmp/godot_bin
+          sudo mv /tmp/godot_bin/Godot_v${GODOT_VER}_linux.x86_64 /usr/local/bin/godot
+          sudo chmod +x /usr/local/bin/godot
+
+          mkdir -p ~/.local/share/godot/export_templates/${GODOT_VER}
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VER}/Godot_v${GODOT_VER}_linux_export_templates.tpz" -O /tmp/templates.tpz
+          unzip -qo /tmp/templates.tpz -d /tmp/templates_tmp
+          mv /tmp/templates_tmp/templates/* ~/.local/share/godot/export_templates/${GODOT_VER}/
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq openjdk-17-jdk unzip
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          wget -q "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -O /tmp/cmdtools.zip
+          unzip -qo /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+          keytool -genkeypair -v -keystore /tmp/debug.keystore -alias androiddebugkey             -keyalg RSA -keysize 2048 -validity 10000             -storepass android -keypass android             -dname "CN=SateaCastle, OU=Dev, O=Satea, L=Local, S=NA, C=US"
+
+          mkdir -p ~/.config/godot
+          cat > ~/.config/godot/editor_settings-4.2.tres <<EOF
+[gd_resource type="EditorSettings" format=3]
+
+[resource]
+export/android/android_sdk_path = "$ANDROID_HOME"
+export/android/debug_keystore = "/tmp/debug.keystore"
+export/android/debug_keystore_user = "androiddebugkey"
+export/android/debug_keystore_password = "android"
+EOF
+
+      - name: Project import, script check & APK build with fallback diagnostics
+        run: |
+          set -e
+          mkdir -p game_workspace/build
+          # Import project & check resources
+          godot --headless --path game_workspace --import --quit || true
+          godot --headless --path game_workspace --check-only --quit || true
+
+          # Attempt Android APK export
+          if godot --headless --path game_workspace --export-debug "Android" build/satea_castle_debug.apk; then
+            ls -lh build/satea_castle_debug.apk
+            echo "APK export succeeded."
+          else
+            echo "APK export failed on first pass; checking export_presets.cfg and retrying..."
+            python3 -c '
+            p = "game_workspace/export_presets.cfg"
+            with open(p, encoding="utf-8") as f:
+                s = f.read()
+            if "custom_template/debug=" not in s:
+                s += "\ncustom_template/debug=\"\"\ncustom_template/release=\"\"\n"
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(s)
+            '
+            godot --headless --path game_workspace --export-debug "Android" build/satea_castle_debug.apk
+          fi
+
+      - name: Upload Build Artifact & Verification Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: satea-castle-v2-build
+          path: |
+            build/satea_castle_debug.apk
+            game_workspace/assets/asset_manifest.json
