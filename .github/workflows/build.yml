@@ -1,0 +1,113 @@
+name: Build SAATEA CASTLE APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "*.zip"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find and extract uploaded project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)"
+          if [ -z "${ZIP_FILE}" ]; then
+            echo "::error::لم أجد ملف ZIP في جذر المستودع. ارفع ملف الحزمة المضغوط إلى الجذر."
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/unpacked"
+          unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/unpacked"
+          PROJECT_FILE="$(find "$GITHUB_WORKSPACE/unpacked" -name project.godot -type f | head -n 1)"
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "::error::لم أجد project.godot داخل الملف المضغوط."
+            find "$GITHUB_WORKSPACE/unpacked" -maxdepth 3 -type f | head -n 80
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
+          echo "Found project at $(dirname "$PROJECT_FILE")"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: |
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Download Godot 4.3 and export templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
+          curl -L --fail --retry 3 \
+            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip \
+            -o godot.zip
+          unzip -oq godot.zip -d godot-bin
+          GODOT_BIN="$(find godot-bin -type f -name 'Godot_v4.3-stable_linux.x86_64' | head -n 1)"
+          chmod +x "$GODOT_BIN"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+          curl -L --fail --retry 3 \
+            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz \
+            -o templates.tpz
+          mkdir -p template-unpack
+          unzip -oq templates.tpz -d template-unpack
+          TEMPLATE_DIR="$(find template-unpack -type d -name '*templates*' | head -n 1)"
+          if [ -z "$TEMPLATE_DIR" ]; then
+            TEMPLATE_DIR="$(find template-unpack -type d -name 'android*' | head -n 1)"
+          fi
+          cp -a template-unpack/templates/. "$HOME/.local/share/godot/export_templates/4.3.stable/" 2>/dev/null || true
+          if [ ! -f "$HOME/.local/share/godot/export_templates/4.3.stable/android_debug.apk" ]; then
+            find template-unpack -type f | head -n 30
+            echo "::error::تعذر تثبيت قوالب تصدير Godot."
+            exit 1
+          fi
+
+      - name: Create temporary debug signing key
+        run: |
+          mkdir -p "$HOME/.android"
+          keytool -genkeypair -v \
+            -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -alias androiddebugkey -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+          sed -i "s|^keystore/debug=.*|keystore/debug=\\"$HOME/.android/debug.keystore\\"|" "$PROJECT_DIR/export_presets.cfg"
+          sed -i 's|^keystore/debug_user=.*|keystore/debug_user="androiddebugkey"|' "$PROJECT_DIR/export_presets.cfg"
+          sed -i 's|^keystore/debug_password=.*|keystore/debug_password="android"|' "$PROJECT_DIR/export_presets.cfg"
+
+      - name: Configure Android export environment
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+
+      - name: Import project
+        run: |
+          "$GODOT_BIN" --headless --editor --path "$PROJECT_DIR" --import
+
+      - name: Export Android APK
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-debug "Android" "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: saatea-castle-debug-apk
+          path: output/SAATEA_CASTLE-debug.apk
+          if-no-files-found: error
+          retention-days: 14
