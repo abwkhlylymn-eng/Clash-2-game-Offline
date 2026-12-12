@@ -81,15 +81,44 @@ jobs:
           fi
 
       - name: Create temporary debug signing key
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "$HOME/.android"
           keytool -genkeypair -v \
             -keystore "$HOME/.android/debug.keystore" \
             -storepass android -alias androiddebugkey -keypass android \
             -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
-          sed -i "s|^keystore/debug=.*|keystore/debug=\\"$HOME/.android/debug.keystore\\"|" "$PROJECT_DIR/export_presets.cfg"
-          sed -i 's|^keystore/debug_user=.*|keystore/debug_user="androiddebugkey"|' "$PROJECT_DIR/export_presets.cfg"
-          sed -i 's|^keystore/debug_password=.*|keystore/debug_password="android"|' "$PROJECT_DIR/export_presets.cfg"
+          export DEBUG_KEYSTORE="$HOME/.android/debug.keystore"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          cfg = Path(os.environ["PROJECT_DIR"]) / "export_presets.cfg"
+          lines = cfg.read_text(encoding="utf-8").splitlines()
+          replacements = {
+              "keystore/debug=": 'keystore/debug="' + os.environ["DEBUG_KEYSTORE"] + '"',
+              "keystore/debug_user=": 'keystore/debug_user="androiddebugkey"',
+              "keystore/debug_password=": 'keystore/debug_password="android"',
+          }
+          found = set()
+          result = []
+          for line in lines:
+              matched = False
+              for prefix, replacement in replacements.items():
+                  if line.startswith(prefix):
+                      result.append(replacement)
+                      found.add(prefix)
+                      matched = True
+                      break
+              if not matched:
+                  result.append(line)
+          missing = set(replacements) - found
+          if missing:
+              raise SystemExit("Missing export preset keys: " + ", ".join(sorted(missing)))
+          cfg.write_text("\\n".join(result) + "\\n", encoding="utf-8")
+          print("Debug signing settings updated successfully.")
+          PY
 
       - name: Configure Android export environment
         run: |
