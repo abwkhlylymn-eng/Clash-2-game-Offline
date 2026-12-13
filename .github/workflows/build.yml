@@ -184,7 +184,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --editor --path "$PROJECT_DIR" --import
+          "$GODOT_BIN" --verbose --headless --path "$PROJECT_DIR" \
 
       - name: Export Android APK
         shell: bash
