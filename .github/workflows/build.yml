@@ -17,25 +17,59 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and extract uploaded project ZIP
+      - name: Find and extract the correct SAATEA project ZIP
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)"
-          if [ -z "${ZIP_FILE}" ]; then
-            echo "::error::لم أجد ملف ZIP في جذر المستودع. ارفع ملف الحزمة المضغوط إلى الجذر."
-            exit 1
+
+          PREFERRED_ZIP="saatea-castle-foundation-v0.1.2.zip"
+          ZIP_FILE=""
+
+          if [ -f "$PREFERRED_ZIP" ]; then
+            ZIP_FILE="$PREFERRED_ZIP"
+          else
+            mapfile -t CANDIDATES < <(
+              while IFS= read -r candidate; do
+                if unzip -Z1 "$candidate" | grep -qE '(^|/)project\.godot$'; then
+                  printf '%s\n' "$candidate"
+                fi
+              done < <(find . -maxdepth 1 -type f -iname '*.zip' | sort)
+            )
+
+            if [ "${#CANDIDATES[@]}" -ne 1 ]; then
+              echo "::error::يجب أن يوجد ملف ZIP واحد فقط يحتوي على project.godot، أو ارفع الملف بالاسم $PREFERRED_ZIP"
+              printf 'ملفات ZIP المرشحة: %s\n' "${CANDIDATES[*]:-لا يوجد}"
+              exit 1
+            fi
+            ZIP_FILE="${CANDIDATES[0]}"
           fi
+
+          echo "Selected project archive: $ZIP_FILE"
           mkdir -p "$GITHUB_WORKSPACE/unpacked"
           unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/unpacked"
-          PROJECT_FILE="$(find "$GITHUB_WORKSPACE/unpacked" -name project.godot -type f | head -n 1)"
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "::error::لم أجد project.godot داخل الملف المضغوط."
-            find "$GITHUB_WORKSPACE/unpacked" -maxdepth 3 -type f | head -n 80
+
+          mapfile -t PROJECT_FILES < <(find "$GITHUB_WORKSPACE/unpacked" -type f -name project.godot)
+          if [ "${#PROJECT_FILES[@]}" -ne 1 ]; then
+            echo "::error::يجب أن يحتوي الأرشيف على ملف project.godot واحد فقط."
+            printf '%s\n' "${PROJECT_FILES[@]:-لا يوجد}"
             exit 1
           fi
-          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
-          echo "Found project at $(dirname "$PROJECT_FILE")"
+
+          PROJECT_DIR="$(dirname "${PROJECT_FILES[0]}")"
+          if [ ! -f "$PROJECT_DIR/export_presets.cfg" ]; then
+            echo "::error::ملف export_presets.cfg غير موجود بجانب project.godot."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project directory: $PROJECT_DIR"
+          echo "----- export_presets.cfg -----"
+          cat "$PROJECT_DIR/export_presets.cfg"
+
+          if ! grep -Eq '^[[:space:]]*platform="Android"[[:space:]]*$' "$PROJECT_DIR/export_presets.cfg"; then
+            echo "::error::إعداد Android غير موجود داخل export_presets.cfg."
+            exit 1
+          fi
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -57,26 +91,32 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
+
           curl -L --fail --retry 3 \
             https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip \
             -o godot.zip
           unzip -oq godot.zip -d godot-bin
           GODOT_BIN="$(find godot-bin -type f -name 'Godot_v4.3-stable_linux.x86_64' | head -n 1)"
+          test -n "$GODOT_BIN"
           chmod +x "$GODOT_BIN"
           echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+
           curl -L --fail --retry 3 \
             https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz \
             -o templates.tpz
           mkdir -p template-unpack
           unzip -oq templates.tpz -d template-unpack
-          TEMPLATE_DIR="$(find template-unpack -type d -name '*templates*' | head -n 1)"
-          if [ -z "$TEMPLATE_DIR" ]; then
-            TEMPLATE_DIR="$(find template-unpack -type d -name 'android*' | head -n 1)"
+          if [ -d template-unpack/templates ]; then
+            cp -a template-unpack/templates/. "$HOME/.local/share/godot/export_templates/4.3.stable/"
+          else
+            echo "::error::لم يتم العثور على مجلد قوالب Godot."
+            find template-unpack -maxdepth 3 -type f | head -n 40
+            exit 1
           fi
-          cp -a template-unpack/templates/. "$HOME/.local/share/godot/export_templates/4.3.stable/" 2>/dev/null || true
+
           if [ ! -f "$HOME/.local/share/godot/export_templates/4.3.stable/android_debug.apk" ]; then
-            find template-unpack -type f | head -n 30
-            echo "::error::تعذر تثبيت قوالب تصدير Godot."
+            echo "::error::قالب android_debug.apk غير موجود بعد تثبيت القوالب."
+            find "$HOME/.local/share/godot/export_templates/4.3.stable" -maxdepth 2 -type f | head -n 40
             exit 1
           fi
 
@@ -87,37 +127,29 @@ jobs:
           mkdir -p "$HOME/.android"
           keytool -genkeypair -v \
             -keystore "$HOME/.android/debug.keystore" \
-            -storepass android -alias androiddebugkey -keypass android \
-            -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
-          export DEBUG_KEYSTORE="$HOME/.android/debug.keystore"
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -keyalg RSA -keysize 2048 -validity 10000
+
           python3 - <<'PY'
           import os
           from pathlib import Path
 
-          cfg = Path(os.environ["PROJECT_DIR"]) / "export_presets.cfg"
-          lines = cfg.read_text(encoding="utf-8").splitlines()
+          path = Path(os.environ["PROJECT_DIR"]) / "export_presets.cfg"
+          content = path.read_text(encoding="utf-8")
           replacements = {
-              "keystore/debug=": 'keystore/debug="' + os.environ["DEBUG_KEYSTORE"] + '"',
-              "keystore/debug_user=": 'keystore/debug_user="androiddebugkey"',
-              "keystore/debug_password=": 'keystore/debug_password="android"',
+              'keystore/debug=""': f'keystore/debug="{Path.home()}/.android/debug.keystore"',
+              'keystore/debug_user=""': 'keystore/debug_user="androiddebugkey"',
+              'keystore/debug_password=""': 'keystore/debug_password="android"',
           }
-          found = set()
-          result = []
-          for line in lines:
-              matched = False
-              for prefix, replacement in replacements.items():
-                  if line.startswith(prefix):
-                      result.append(replacement)
-                      found.add(prefix)
-                      matched = True
-                      break
-              if not matched:
-                  result.append(line)
-          missing = set(replacements) - found
-          if missing:
-              raise SystemExit("Missing export preset keys: " + ", ".join(sorted(missing)))
-          cfg.write_text("\\n".join(result) + "\\n", encoding="utf-8")
-          print("Debug signing settings updated successfully.")
+          for old, new in replacements.items():
+              if old not in content:
+                  raise SystemExit(f"Expected setting not found: {old}")
+              content = content.replace(old, new, 1)
+          path.write_text(content, encoding="utf-8")
+          print("Android debug signing settings updated.")
           PY
 
       - name: Configure Android export environment
@@ -127,13 +159,19 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
 
       - name: Import project
+        shell: bash
         run: |
+          set -euo pipefail
           "$GODOT_BIN" --headless --editor --path "$PROJECT_DIR" --import
 
       - name: Export Android APK
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/output"
-          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-debug "Android" "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk"
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+            --export-debug "Android" "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk"
+          test -s "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
