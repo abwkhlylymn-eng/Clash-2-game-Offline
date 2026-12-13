@@ -158,6 +158,28 @@ jobs:
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
 
+      - name: Fix Android export preset compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          import os
+          from pathlib import Path
+
+          cfg = Path(os.environ["PROJECT_DIR"]) / "export_presets.cfg"
+          lines = cfg.read_text(encoding="utf-8").splitlines()
+          remove = ("gradle_build/min_sdk=", "gradle_build/target_sdk=")
+          kept = [line for line in lines if not line.strip().startswith(remove)]
+          if len(kept) == len(lines):
+              print("No incompatible SDK override lines found; leaving preset unchanged.")
+          else:
+              cfg.write_text("\n".join(kept) + "\n", encoding="utf-8")
+              print("Removed Min SDK and Target SDK overrides because Gradle Build is disabled.")
+          print("Gradle Build remains disabled; Godot will use its default Android SDK configuration.")
+          PYCODE
+          echo "----- corrected Android export settings -----"
+          grep -nE 'gradle_build|sdk' "$PROJECT_DIR/export_presets.cfg" || true
+
       - name: Import project
         shell: bash
         run: |
