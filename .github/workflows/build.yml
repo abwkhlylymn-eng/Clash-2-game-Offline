@@ -1,75 +1,76 @@
-name: Build SAATEA CASTLE APK
+name: SAATEA CASTLE — Master Quality Build
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - "*.zip"
+      - "saatea-castle-phase1.zip"
       - ".github/workflows/build.yml"
 
 permissions:
   contents: read
 
+concurrency:
+  group: saatea-master-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  android:
+  quality-and-android:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and extract the correct SAATEA project ZIP
+      - name: Prepare report directories
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/reports"
+          printf 'run_id=%s\ncommit=%s\nstarted_utc=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$(date -u +%FT%TZ)" > reports/run.txt
 
-          PREFERRED_ZIP="saatea-castle-foundation-v0.1.2.zip"
-          ZIP_FILE=""
-
-          if [ -f "$PREFERRED_ZIP" ]; then
-            ZIP_FILE="$PREFERRED_ZIP"
-          else
-            mapfile -t CANDIDATES < <(
-              while IFS= read -r candidate; do
-                if unzip -Z1 "$candidate" | grep -qE '(^|/)project\.godot$'; then
-                  printf '%s\n' "$candidate"
-                fi
-              done < <(find . -maxdepth 1 -type f -iname '*.zip' | sort)
-            )
-
-            if [ "${#CANDIDATES[@]}" -ne 1 ]; then
-              echo "::error::يجب أن يوجد ملف ZIP واحد فقط يحتوي على project.godot، أو ارفع الملف بالاسم $PREFERRED_ZIP"
-              printf 'ملفات ZIP المرشحة: %s\n' "${CANDIDATES[*]:-لا يوجد}"
-              exit 1
-            fi
-            ZIP_FILE="${CANDIDATES[0]}"
-          fi
-
-          echo "Selected project archive: $ZIP_FILE"
-          mkdir -p "$GITHUB_WORKSPACE/unpacked"
-          unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/unpacked"
-
-          mapfile -t PROJECT_FILES < <(find "$GITHUB_WORKSPACE/unpacked" -type f -name project.godot)
-          if [ "${#PROJECT_FILES[@]}" -ne 1 ]; then
-            echo "::error::يجب أن يحتوي الأرشيف على ملف project.godot واحد فقط."
-            printf '%s\n' "${PROJECT_FILES[@]:-لا يوجد}"
-            exit 1
-          fi
-
+      - name: Extract project archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE="saatea-castle-phase1.zip"
+          test -s "$ZIP_FILE" || { echo '::error::Missing saatea-castle-phase1.zip at repository root'; exit 1; }
+          mkdir -p unpacked
+          unzip -q "$ZIP_FILE" -d unpacked
+          mapfile -t PROJECT_FILES < <(find unpacked -type f -name project.godot)
+          test "${#PROJECT_FILES[@]}" -eq 1 || { echo '::error::Expected exactly one project.godot'; exit 1; }
           PROJECT_DIR="$(dirname "${PROJECT_FILES[0]}")"
-          if [ ! -f "$PROJECT_DIR/export_presets.cfg" ]; then
-            echo "::error::ملف export_presets.cfg غير موجود بجانب project.godot."
-            exit 1
-          fi
-
+          ROOT_DIR="$GITHUB_WORKSPACE/unpacked"
+          test -f "$PROJECT_DIR/export_presets.cfg" || { echo '::error::Missing export_presets.cfg'; exit 1; }
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project directory: $PROJECT_DIR"
-          echo "----- export_presets.cfg -----"
-          cat "$PROJECT_DIR/export_presets.cfg"
+          echo "ROOT_DIR=$ROOT_DIR" >> "$GITHUB_ENV"
+          find "$ROOT_DIR" -maxdepth 4 -type f -printf '%P (%s bytes)\n' | sort > reports/file_inventory.txt
 
-          if ! grep -Eq '^[[:space:]]*platform="Android"[[:space:]]*$' "$PROJECT_DIR/export_presets.cfg"; then
-            echo "::error::إعداد Android غير موجود داخل export_presets.cfg."
-            exit 1
-          fi
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run safe housekeeping
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$ROOT_DIR/tools/repair_safe.py" --root "$ROOT_DIR" --output "$GITHUB_WORKSPACE/reports/repairs.json" | tee reports/repair.log
+
+      - name: Validate project, data, and asset manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$ROOT_DIR/tools/validate_project.py" --project "$PROJECT_DIR" --output "$GITHUB_WORKSPACE/reports/project_validation.json" | tee reports/project_validation.log
+          python3 "$ROOT_DIR/tools/validate_data.py" --project "$PROJECT_DIR" --output "$GITHUB_WORKSPACE/reports/data_validation.json" | tee reports/data_validation.log
+          python3 "$ROOT_DIR/tools/asset_manifest.py" --project "$PROJECT_DIR" --output "$GITHUB_WORKSPACE/reports/asset_hashes.json" | tee reports/asset_manifest.log
+
+      - name: Test quality tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile "$ROOT_DIR"/tools/*.py
+          PYTHONPATH="$ROOT_DIR/tools" python3 -m unittest discover -s "$ROOT_DIR/tools" -p 'test_*.py' -v 2>&1 | tee reports/python_tests.log
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -82,249 +83,100 @@ jobs:
         with:
           packages: "platform-tools"
 
-      - name: Install all Android SDK components required by Godot 4.3
+      - name: Install Android SDK components
         shell: bash
         run: |
           set -euo pipefail
-
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -z "$SDK_ROOT" ]; then
-            echo "::error::ANDROID_HOME and ANDROID_SDK_ROOT are both empty before SDK installation."
-            exit 1
-          fi
-
+          test -n "$SDK_ROOT"
           yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          sdkmanager --sdk_root="$SDK_ROOT" \
-            "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "cmdline-tools;latest" \
-            "cmake;3.10.2.4988404" \
-            "ndk;23.2.8568313"
+          sdkmanager --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0" "cmdline-tools;latest" "cmake;3.10.2.4988404" "ndk;23.2.8568313"
+          for required in "$SDK_ROOT/platform-tools/adb" "$SDK_ROOT/platforms/android-34" "$SDK_ROOT/build-tools/34.0.0" "$SDK_ROOT/cmdline-tools/latest" "$SDK_ROOT/cmake/3.10.2.4988404" "$SDK_ROOT/ndk/23.2.8568313"; do test -e "$required" || { echo "::error::Missing SDK component $required"; exit 1; }; done
 
-          echo "Installed Android SDK packages:"
-          sdkmanager --sdk_root="$SDK_ROOT" --list_installed | grep -E 'platform-tools|platforms;android-34|build-tools;34.0.0|cmdline-tools;latest|cmake;3.10.2.4988404|ndk;23.2.8568313' || true
-
-          for required in \
-            "$SDK_ROOT/platform-tools/adb" \
-            "$SDK_ROOT/platforms/android-34" \
-            "$SDK_ROOT/build-tools/34.0.0" \
-            "$SDK_ROOT/cmdline-tools/latest" \
-            "$SDK_ROOT/cmake/3.10.2.4988404" \
-            "$SDK_ROOT/ndk/23.2.8568313"; do
-            if [ ! -e "$required" ]; then
-              echo "::error::Required Android SDK component was not installed: $required"
-              exit 1
-            fi
-          done
-
-      - name: Download Godot 4.3 and export templates
+      - name: Install Godot 4.3 and export templates
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
-
-          curl -L --fail --retry 3 \
-            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip \
-            -o godot.zip
+          curl -L --fail --retry 3 https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip -o godot.zip
           unzip -oq godot.zip -d godot-bin
           GODOT_BIN="$(find godot-bin -type f -name 'Godot_v4.3-stable_linux.x86_64' | head -n 1)"
-          test -n "$GODOT_BIN"
-          chmod +x "$GODOT_BIN"
-          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+          test -n "$GODOT_BIN"; chmod +x "$GODOT_BIN"; echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+          curl -L --fail --retry 3 https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz -o templates.tpz
+          mkdir -p template-unpack; unzip -oq templates.tpz -d template-unpack
+          test -d template-unpack/templates
+          cp -a template-unpack/templates/. "$HOME/.local/share/godot/export_templates/4.3.stable/"
+          test -s "$HOME/.local/share/godot/export_templates/4.3.stable/android_debug.apk"
 
-          curl -L --fail --retry 3 \
-            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz \
-            -o templates.tpz
-          mkdir -p template-unpack
-          unzip -oq templates.tpz -d template-unpack
-          if [ -d template-unpack/templates ]; then
-            cp -a template-unpack/templates/. "$HOME/.local/share/godot/export_templates/4.3.stable/"
-          else
-            echo "::error::لم يتم العثور على مجلد قوالب Godot."
-            find template-unpack -maxdepth 3 -type f | head -n 40
-            exit 1
-          fi
-
-          if [ ! -f "$HOME/.local/share/godot/export_templates/4.3.stable/android_debug.apk" ]; then
-            echo "::error::قالب android_debug.apk غير موجود بعد تثبيت القوالب."
-            find "$HOME/.local/share/godot/export_templates/4.3.stable" -maxdepth 2 -type f | head -n 40
-            exit 1
-          fi
-
-      - name: Create temporary debug signing key
+      - name: Configure debug signing and Android preset
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.android"
-          keytool -genkeypair -v \
-            -keystore "$HOME/.android/debug.keystore" \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -dname "CN=Android Debug,O=Android,C=US" \
-            -keyalg RSA -keysize 2048 -validity 10000
-
+          keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
           python3 - <<'PY'
           import os
           from pathlib import Path
-
-          path = Path(os.environ["PROJECT_DIR"]) / "export_presets.cfg"
-          content = path.read_text(encoding="utf-8")
-          replacements = {
-              'keystore/debug=""': f'keystore/debug="{Path.home()}/.android/debug.keystore"',
-              'keystore/debug_user=""': 'keystore/debug_user="androiddebugkey"',
-              'keystore/debug_password=""': 'keystore/debug_password="android"',
-          }
-          for old, new in replacements.items():
-              if old not in content:
-                  raise SystemExit(f"Expected setting not found: {old}")
-              content = content.replace(old, new, 1)
-          path.write_text(content, encoding="utf-8")
-          print("Android debug signing settings updated.")
+          p=Path(os.environ['PROJECT_DIR'])/'export_presets.cfg'
+          s=p.read_text(encoding='utf-8')
+          for old,new in {
+            'keystore/debug=""':f'keystore/debug="{Path.home()}/.android/debug.keystore"',
+            'keystore/debug_user=""':'keystore/debug_user="androiddebugkey"',
+            'keystore/debug_password=""':'keystore/debug_password="android"'
+          }.items():
+            if old not in s: raise SystemExit(f'Missing expected preset key: {old}')
+            s=s.replace(old,new,1)
+          s='\n'.join(line for line in s.splitlines() if not line.strip().startswith(('gradle_build/min_sdk=','gradle_build/target_sdk=')))+'\n'
+          p.write_text(s,encoding='utf-8')
+          project=Path(os.environ['PROJECT_DIR'])/'project.godot'
+          t=project.read_text(encoding='utf-8')
+          if 'textures/vram_compression/import_etc2_astc=true' not in t:
+            if '[rendering]' not in t: t+='\n[rendering]\n'
+            t=t.replace('[rendering]','[rendering]\ntextures/vram_compression/import_etc2_astc=true',1)
+            project.write_text(t,encoding='utf-8')
           PY
 
-      - name: Configure and verify Android export environment
+      - name: Import and validate Godot project headlessly
         shell: bash
         run: |
           set -euo pipefail
+          timeout --signal=TERM --kill-after=15s 300s "$GODOT_BIN" --headless --editor --path "$PROJECT_DIR" --quit 2>&1 | tee reports/godot_import.log
 
-          # setup-android normally exposes ANDROID_HOME. Do not overwrite it
-          # with an empty ANDROID_SDK_ROOT value.
-          SDK_ROOT="${ANDROID_HOME:-}"
-          if [ -z "$SDK_ROOT" ]; then
-            SDK_ROOT="${ANDROID_SDK_ROOT:-}"
-          fi
-          if [ -z "$SDK_ROOT" ] && command -v sdkmanager >/dev/null 2>&1; then
-            SDKMANAGER_PATH="$(readlink -f "$(command -v sdkmanager)")"
-            SDK_ROOT="$(dirname "$(dirname "$(dirname "$(dirname "$SDKMANAGER_PATH")")")")"
-          fi
+      - name: Export Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          timeout --signal=TERM --kill-after=20s 300s "$GODOT_BIN" --verbose --headless --path "$PROJECT_DIR" --export-debug "Android" "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-phase1-debug.apk" 2>&1 | tee reports/android_export.log
+          test -s output/SAATEA_CASTLE-phase1-debug.apk || { echo '::error::APK missing or empty'; exit 1; }
+          APK_SIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -n "$APK_SIGNER"
+          "$APK_SIGNER" verify --verbose output/SAATEA_CASTLE-phase1-debug.apk 2>&1 | tee reports/apk_signature.log
+          sha256sum output/SAATEA_CASTLE-phase1-debug.apk | tee reports/apk.sha256
+          stat -c 'apk_size_bytes=%s' output/SAATEA_CASTLE-phase1-debug.apk | tee reports/apk_size.txt
 
-          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT/platform-tools" ]; then
-            echo "::error::Android SDK root is missing or invalid. ANDROID_HOME='$ANDROID_HOME' ANDROID_SDK_ROOT='${ANDROID_SDK_ROOT:-}'"
-            exit 1
-          fi
-
-          if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
-            echo "::error::JAVA_HOME is missing or does not contain bin/java: '${JAVA_HOME:-}'"
-            exit 1
-          fi
-
-          if [ ! -x "$SDK_ROOT/platform-tools/adb" ]; then
-            echo "::error::Android SDK platform-tools/adb is missing."
-            exit 1
-          fi
-
-          APK_SIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -n 1)"
-          if [ -z "$APK_SIGNER" ]; then
-            echo "::error::Android SDK build-tools/apksigner is missing."
-            exit 1
-          fi
-
-          echo "Verified Android SDK: $SDK_ROOT"
-          echo "Verified Java SDK: $JAVA_HOME"
-          echo "Verified APK signer: $APK_SIGNER"
-
+      - name: Create final run summary
+        if: always()
+        shell: bash
+        run: |
           {
-            echo "ANDROID_HOME=$SDK_ROOT"
-            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
-            echo "JAVA_HOME=$JAVA_HOME"
-          } >> "$GITHUB_ENV"
+            echo '# SAATEA CASTLE — CI Run Summary'
+            echo
+            echo "- Run: $GITHUB_RUN_ID"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Result: ${{ job.status }}"
+            echo "- UTC: $(date -u +%FT%TZ)"
+            echo
+            echo 'See the attached logs and JSON reports for detailed results.'
+          } > reports/summary.md
 
-          # Also set them for the remainder of this step.
-          export ANDROID_HOME="$SDK_ROOT"
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
-
-      - name: Fix Android export preset compatibility
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PYCODE'
-          import os
-          from pathlib import Path
-
-          cfg = Path(os.environ["PROJECT_DIR"]) / "export_presets.cfg"
-          lines = cfg.read_text(encoding="utf-8").splitlines()
-          remove = ("gradle_build/min_sdk=", "gradle_build/target_sdk=")
-          kept = [line for line in lines if not line.strip().startswith(remove)]
-          if len(kept) == len(lines):
-              print("No incompatible SDK override lines found; leaving preset unchanged.")
-          else:
-              cfg.write_text("\n".join(kept) + "\n", encoding="utf-8")
-              print("Removed Min SDK and Target SDK overrides because Gradle Build is disabled.")
-          print("Gradle Build remains disabled; Godot will use its default Android SDK configuration.")
-          PYCODE
-          echo "----- corrected Android export settings -----"
-          grep -nE 'gradle_build|sdk' "$PROJECT_DIR/export_presets.cfg" || true
-
-      - name: Enable ETC2 ASTC texture compression for Android
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PYCODE'
-          import os
-          from pathlib import Path
-
-          project_file = Path(os.environ["PROJECT_DIR"]) / "project.godot"
-          content = project_file.read_text(encoding="utf-8")
-
-          setting = "textures/vram_compression/import_etc2_astc=true"
-          lines = content.splitlines()
-
-          # Remove any previous definition to avoid duplicate settings.
-          lines = [
-              line for line in lines
-              if not line.strip().startswith("textures/vram_compression/import_etc2_astc=")
-          ]
-
-          rendering_index = None
-          for index, line in enumerate(lines):
-              if line.strip() == "[rendering]":
-                  rendering_index = index
-                  break
-
-          if rendering_index is None:
-              lines.extend(["", "[rendering]", setting])
-          else:
-              insert_at = rendering_index + 1
-              while insert_at < len(lines) and not lines[insert_at].strip().startswith("["):
-                  insert_at += 1
-              lines.insert(insert_at, setting)
-
-          project_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-          print("Enabled Android-required ETC2/ASTC texture import setting.")
-          PYCODE
-
-          echo "----- verified project rendering settings -----"
-          grep -n -A8 '^\[rendering\]' "$PROJECT_DIR/project.godot"
-          grep -q '^textures/vram_compression/import_etc2_astc=true$' "$PROJECT_DIR/project.godot"
-
-      - name: Export Android APK (without separate import step)
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/output"
-
-          echo "Project files:"
-          find "$PROJECT_DIR" -maxdepth 3 -type f -printf '%P (%s bytes)\\n' | sort
-
-          echo "Starting direct Android export. A 5-minute timeout prevents indefinite hangs."
-          timeout --signal=TERM --kill-after=20s 300s \
-            "$GODOT_BIN" --verbose --headless --path "$PROJECT_DIR" \
-            --export-debug "Android" "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk"
-
-          if [ ! -s "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk" ]; then
-            echo "::error::Godot completed without producing a non-empty APK."
-            exit 1
-          fi
-
-          echo "APK created:"
-          ls -lh "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk"
-
-      - name: Upload APK artifact
+      - name: Upload APK and engineering reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: saatea-castle-debug-apk
-          path: output/SAATEA_CASTLE-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+          name: saatea-castle-phase1-${{ github.run_number }}
+          path: |
+            output/SAATEA_CASTLE-phase1-debug.apk
+            reports/
+          if-no-files-found: warn
+          retention-days: 30
