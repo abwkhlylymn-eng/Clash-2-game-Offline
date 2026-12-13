@@ -257,6 +257,48 @@ jobs:
           echo "----- corrected Android export settings -----"
           grep -nE 'gradle_build|sdk' "$PROJECT_DIR/export_presets.cfg" || true
 
+      - name: Enable ETC2 ASTC texture compression for Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          import os
+          from pathlib import Path
+
+          project_file = Path(os.environ["PROJECT_DIR"]) / "project.godot"
+          content = project_file.read_text(encoding="utf-8")
+
+          setting = "textures/vram_compression/import_etc2_astc=true"
+          lines = content.splitlines()
+
+          # Remove any previous definition to avoid duplicate settings.
+          lines = [
+              line for line in lines
+              if not line.strip().startswith("textures/vram_compression/import_etc2_astc=")
+          ]
+
+          rendering_index = None
+          for index, line in enumerate(lines):
+              if line.strip() == "[rendering]":
+                  rendering_index = index
+                  break
+
+          if rendering_index is None:
+              lines.extend(["", "[rendering]", setting])
+          else:
+              insert_at = rendering_index + 1
+              while insert_at < len(lines) and not lines[insert_at].strip().startswith("["):
+                  insert_at += 1
+              lines.insert(insert_at, setting)
+
+          project_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print("Enabled Android-required ETC2/ASTC texture import setting.")
+          PYCODE
+
+          echo "----- verified project rendering settings -----"
+          grep -n -A8 '^\[rendering\]' "$PROJECT_DIR/project.godot"
+          grep -q '^textures/vram_compression/import_etc2_astc=true$' "$PROJECT_DIR/project.godot"
+
       - name: Export Android APK (without separate import step)
         shell: bash
         run: |
