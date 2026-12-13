@@ -82,9 +82,41 @@ jobs:
         with:
           packages: "platform-tools"
 
-      - name: Install Android SDK components
+      - name: Install all Android SDK components required by Godot 4.3
+        shell: bash
         run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::ANDROID_HOME and ANDROID_SDK_ROOT are both empty before SDK installation."
+            exit 1
+          fi
+
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          sdkmanager --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "cmdline-tools;latest" \
+            "cmake;3.10.2.4988404" \
+            "ndk;23.2.8568313"
+
+          echo "Installed Android SDK packages:"
+          sdkmanager --sdk_root="$SDK_ROOT" --list_installed | grep -E 'platform-tools|platforms;android-34|build-tools;34.0.0|cmdline-tools;latest|cmake;3.10.2.4988404|ndk;23.2.8568313' || true
+
+          for required in \
+            "$SDK_ROOT/platform-tools/adb" \
+            "$SDK_ROOT/platforms/android-34" \
+            "$SDK_ROOT/build-tools/34.0.0" \
+            "$SDK_ROOT/cmdline-tools/latest" \
+            "$SDK_ROOT/cmake/3.10.2.4988404" \
+            "$SDK_ROOT/ndk/23.2.8568313"; do
+            if [ ! -e "$required" ]; then
+              echo "::error::Required Android SDK component was not installed: $required"
+              exit 1
+            fi
+          done
 
       - name: Download Godot 4.3 and export templates
         shell: bash
