@@ -180,20 +180,27 @@ jobs:
           echo "----- corrected Android export settings -----"
           grep -nE 'gradle_build|sdk' "$PROJECT_DIR/export_presets.cfg" || true
 
-      - name: Import project
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$GODOT_BIN" --verbose --headless --path "$PROJECT_DIR" \
-
-      - name: Export Android APK
+      - name: Export Android APK (without separate import step)
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/output"
-          "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+
+          echo "Project files:"
+          find "$PROJECT_DIR" -maxdepth 3 -type f -printf '%P (%s bytes)\\n' | sort
+
+          echo "Starting direct Android export. A 5-minute timeout prevents indefinite hangs."
+          timeout --signal=TERM --kill-after=20s 300s \
+            "$GODOT_BIN" --verbose --headless --path "$PROJECT_DIR" \
             --export-debug "Android" "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk"
-          test -s "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk"
+
+          if [ ! -s "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk" ]; then
+            echo "::error::Godot completed without producing a non-empty APK."
+            exit 1
+          fi
+
+          echo "APK created:"
+          ls -lh "$GITHUB_WORKSPACE/output/SAATEA_CASTLE-debug.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
